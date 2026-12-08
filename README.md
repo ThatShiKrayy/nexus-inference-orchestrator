@@ -29,7 +29,7 @@ cd telemetry
 python3 -m unittest -v test_inference.py
 ```
 
-The tests simulate observations and do not require live inference hosts. The published source has not yet been independently executed. Replace documentation addresses before live use; keep generated databases and snapshots private.
+The tests simulate observations and do not require live inference hosts. A fresh public GitHub checkout was tested by the maintainer on Fedora on December 8, 2026: all seven offline tests passed (reported runtime 0.001 s). See [test evidence](docs/offline-test-results.md). Replace documentation addresses before live use; keep generated databases and snapshots private.
 
 The project explores backend redundancy, not a claim of complete end-to-end high availability. Gateway redundancy and additional failure scenarios remain areas for improvement.
 
