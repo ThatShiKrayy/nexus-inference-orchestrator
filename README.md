@@ -15,7 +15,21 @@ A home-lab engineering project exploring resilient local AI inference across het
 - [Compute arbiter](arbiter/nexus-compute)
 - [Architecture and recorded validation](docs/architecture-and-validation.md)
 - [Compute lease lifecycle and limitations](docs/compute-lease-lifecycle.md)
-- Planned: telemetry, regression tests, and complete deployment configuration
+- [Gateway Compose configuration](gateway/compose.yaml)
+- [Inference telemetry engine](telemetry/inference-state.py)
+- [Telemetry installation and integration](telemetry/README.md)
+- [Declarative infrastructure intent](telemetry/infrastructure-intent.json)
+- [Historical failover verification](telemetry/failover-verification.json)
+- [Regression tests](telemetry/test_inference.py)
+
+## Run the offline telemetry tests
+
+```sh
+cd telemetry
+python3 -m unittest -v test_inference.py
+```
+
+The tests simulate observations and do not require live inference hosts. The published source has not yet been independently executed. Replace documentation addresses before live use; keep generated databases and snapshots private.
 
 The project explores backend redundancy, not a claim of complete end-to-end high availability. Gateway redundancy and additional failure scenarios remain areas for improvement.
 
