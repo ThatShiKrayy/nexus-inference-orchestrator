@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "gateway": {"node": "orchestrator", "container": "ollama-lb", "socket": "/tmp/ollama-lb.sock", "backend": "ollama_servers", "url": "http://127.0.0.1:11435"},
+  "nodes": {
+    "m1max": {"role": "primary", "url": "http://192.0.2.10:11434", "preferred_residency": "warm", "required_models": ["qwen3.5:9b"]},
+    "m4": {"role": "standby", "url": "http://192.0.2.20:11434", "preferred_residency": "cold", "required_models": ["qwen3.5:9b"], "resource_priority": ["chatterbox", "subwave-analyzer", "ollama"]}
+  }
+}
