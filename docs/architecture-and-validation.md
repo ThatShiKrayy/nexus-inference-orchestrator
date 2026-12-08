@@ -25,7 +25,7 @@ These are individual historical measurements, not statistical benchmarks. The re
 
 The recorded acquire operation progressed through draining, verifying_fallback, isolating, and reserved. Fallback generation was verified before exclusive access was granted. The primary was reported in maintenance and the standby UP. Release progressed through recovering and released, returning both backends to UP with no active lease. A release without a managed lease was rejected.
 
-The reservation was exercised for a local music production workload. The exact source and raw test evidence are pending publication review.
+The reservation was exercised for a local music production workload. The [sanitized arbiter](../arbiter/nexus-compute) is published; raw test evidence is pending review.
 
 ## Limitations
 
@@ -37,4 +37,4 @@ The reservation was exercised for a local music production workload. The exact s
 
 ## Provenance
 
-This document summarizes historical troubleshooting and test records. The sanitized implementation and raw logs have not yet been published. AI assisted engineering and documentation; the maintainer directed and validated the deployed work.
+This document summarizes historical troubleshooting and test records. The sanitized [gateway configuration](../gateway/haproxy.cfg) and [arbiter](../arbiter/nexus-compute) are published; raw logs and remaining deployment components are pending. AI assisted engineering and documentation; the maintainer directed and validated the deployed work.
