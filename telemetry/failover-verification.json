@@ -1,0 +1,1 @@
+{"date":"2026-12-05","method":"administrative_fault_injection","result":"passed","source":"user-provided terminal output","primary":"m1max","standby":"m4","primary_throughput_tps":47.39,"standby_throughput_tps":28.33,"standby_load_seconds":5.031,"standby_total_seconds":13.735,"failback_verified":true,"failback_throughput_tps":13.31,"automatic_outage_detection_verified":false}
