@@ -9,11 +9,13 @@ A home-lab engineering project exploring resilient local AI inference across het
 - Compute resource arbitration for competing AI workloads
 - Infrastructure telemetry and evidence-based health reporting
 
-## Planned engineering notes
+## Implementation and engineering notes
 
-- Inference availability and failover validation
-- Exclusive compute leases and fallback verification
-- Accurate reporting of model availability and backend state
+- [Gateway configuration](gateway/haproxy.cfg)
+- [Compute arbiter](arbiter/nexus-compute)
+- [Architecture and recorded validation](docs/architecture-and-validation.md)
+- [Compute lease lifecycle and limitations](docs/compute-lease-lifecycle.md)
+- Planned: telemetry, regression tests, and complete deployment configuration
 
 The project explores backend redundancy, not a claim of complete end-to-end high availability. Gateway redundancy and additional failure scenarios remain areas for improvement.
 
