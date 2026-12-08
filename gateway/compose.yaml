@@ -1,0 +1,15 @@
+services:
+  ollama-lb:
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'show info' | socat -T 2 - UNIX-CONNECT:/tmp/ollama-lb.sock | grep -q '^Name: HAProxy'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    image: haproxy:3.2-alpine
+    container_name: ollama-lb
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,Z
