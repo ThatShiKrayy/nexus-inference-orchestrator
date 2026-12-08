@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+
+import csv
+import fcntl
+import json
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+from datetime import datetime, timezone
+
+ROOT = Path.home() / ".local/state/nexus/compute"
+ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+STATE = ROOT / "m1max-lease.json"
+LOCK = ROOT / "m1max.lock"
+
+MAC = "operator@192.0.2.10"
+MODEL = "qwen3.5:9b"
+BACKEND = "ollama_servers"
+LB = "http://127.0.0.1:11435"
+PRIMARY = "http://192.0.2.10:11434"
+
+def log(message):
+    print(f"[Arbiter] {message}", flush=True)
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+def run(args, data=None, timeout=30):
+    p = subprocess.run(
+        args,
+        input=data,
+        text=True,
+        capture_output=True,
+        timeout=timeout
+    )
+    if p.returncode:
+        raise RuntimeError(
+            p.stderr.strip() or p.stdout.strip()
+            or f"Command failed: {args[0]}"
+        )
+    return p.stdout.strip()
+
+def remote(script):
+    return run([
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "ServerAliveInterval=5",
+        "-o", "ServerAliveCountMax=3",
+        MAC, "/bin/sh", "-s"
+    ], data=(
+        "set -eu\n"
+        "export PATH=/opt/homebrew/bin:/usr/bin:"
+        "/bin:/usr/sbin:/sbin\n"
+        + script + "\n"
+    ), timeout=60)
+
+def haproxy(command):
+    return run([
+        "docker", "exec", "-i", "ollama-lb",
+        "socat", "-",
+        "UNIX-CONNECT:/tmp/ollama-lb.sock"
+    ], data=command + "\n")
+
+def stats():
+    lines = haproxy("show stat").splitlines()
+    require(bool(lines), "Empty HAProxy response")
+    lines[0] = lines[0].lstrip("# ")
+
+    rows = {
+        r["svname"]: r
+        for r in csv.DictReader(lines)
+        if r.get("pxname") == BACKEND
+        and r.get("svname") in ("m1max", "m4")
+    }
+
+    require(len(rows) == 2, "Missing inference backends")
+    return rows
+
+def mode(value):
+    output = haproxy(
+        f"set server {BACKEND}/m1max state {value}"
+    )
+    require(not output, f"HAProxy response: {output}")
+
+def idle(row):
+    return int(row["scur"]) == 0 and int(row["qcur"]) == 0
+
+def wait_for(predicate, timeout, description):
+    deadline = time.monotonic() + timeout
+
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(2)
+
+    raise TimeoutError(description)
+
+def http(url, payload=None, timeout=60):
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode()
+            if payload is not None else None,
+        headers={"Content-Type": "application/json"}
+    )
+
+    with urllib.request.urlopen(request, timeout=timeout) as r:
+        return json.load(r), r.headers
+
+def lease():
+    return json.loads(STATE.read_text()) if STATE.exists() else None
+
+def save(record, phase):
+    record["phase"] = phase
+    record["updated_at"] = datetime.now(timezone.utc).isoformat()
+    temporary = STATE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(record, indent=2))
+    temporary.chmod(0o600)
+    temporary.replace(STATE)
+    log(phase)
+
+def status():
+    print(json.dumps({
+        "lease": lease(),
+        "backends": {
+            name: {
+                "status": row["status"],
+                "active_sessions": int(row["scur"]),
+                "queued_sessions": int(row["qcur"]),
+                "health_check": row["check_status"],
+            }
+            for name, row in stats().items()
+        }
+    }, indent=2))
+
+NO_MUSIC = r'''
+listeners="$(lsof -nP -iTCP -sTCP:LISTEN || true)"
+
+if printf '%s\n' "$listeners" |
+    grep -Eq ':(8001|11977)[[:space:]]'
+then
+    echo "Competing ACE-Step/oMLX listener detected"
+    exit 1
+fi
+'''
+
+def acquire(owner):
+    require(not lease(), "Existing lease; release or recover first")
+
+    rows = stats()
+
+    require(rows["m1max"]["status"] == "UP",
+            "M1 Max is not UP")
+    require(rows["m4"]["status"] == "UP",
+            "M4 fallback is not UP")
+    require(idle(rows["m4"]),
+            "M4 fallback is currently busy")
+
+    remote(NO_MUSIC + r'''
+service="gui/$(id -u)/com.local.ollama"
+
+launchctl print "$service" >/dev/null
+
+if launchctl print-disabled "gui/$(id -u)" |
+    grep -Eq '"com.local.ollama"[[:space:]]*=>[[:space:]]*disabled'
+then
+    echo "Ollama is already disabled"
+    exit 1
+fi
+''')
+
+    record = {
+        "id": str(uuid.uuid4()),
+        "node": "m1max",
+        "owner": owner,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    save(record, "draining")
+
+    mode("drain")
+
+    wait_for(
+        lambda: (
+            stats()["m1max"]["status"].startswith("DRAIN")
+            and idle(stats()["m1max"])
+        ),
+        180,
+        "M1 Max did not drain"
+    )
+
+    mode("maint")
+
+    wait_for(
+        lambda: (
+            stats()["m1max"]["status"].startswith("MAINT")
+            and idle(stats()["m1max"])
+        ),
+        30,
+        "M1 Max did not enter maintenance"
+    )
+
+    save(record, "verifying_fallback")
+
+    result, headers = http(LB + "/api/generate", {
+        "model": MODEL,
+        "prompt": "Reply with OK.",
+        "stream": False,
+        "think": False,
+        "options": {"num_predict": 16}
+    })
+
+    require(headers.get("X-Ollama-Backend") == "m4",
+            "Generation did not route to M4")
+
+    require(result.get("done") is True
+            and bool(result.get("response", "").strip())
+            and not result.get("error"),
+            "M4 generation failed")
+
+    log("M4 fallback generation verified")
+
+    save(record, "isolating")
+
+    remote(r'''
+service="gui/$(id -u)/com.local.ollama"
+
+launchctl disable "$service"
+
+if launchctl print "$service" >/dev/null 2>&1
+then
+    launchctl bootout "$service"
+fi
+
+sleep 5
+
+launchctl print-disabled "gui/$(id -u)" |
+    grep -Eq '"com.local.ollama"[[:space:]]*=>[[:space:]]*disabled'
+
+if pgrep -x ollama >/dev/null
+then
+    echo "Ollama processes remain"
+    exit 1
+fi
+
+listeners="$(lsof -nP -iTCP -sTCP:LISTEN || true)"
+
+if printf '%s\n' "$listeners" |
+    grep -Eq ':(11434|11977|8001)[[:space:]]'
+then
+    echo "Conflicting inference listener remains"
+    exit 1
+fi
+''')
+
+    save(record, "reserved")
+    status()
+
+def release():
+    record = lease()
+    require(record is not None, "No managed lease exists")
+
+    save(record, "recovering")
+
+    # Never restore Ollama while a music worker is listening.
+    remote(NO_MUSIC)
+
+    mode("maint")
+
+    remote(r'''
+service="gui/$(id -u)/com.local.ollama"
+
+launchctl enable "$service"
+
+if ! launchctl print "$service" >/dev/null 2>&1
+then
+    launchctl bootstrap "gui/$(id -u)" \
+        "$HOME/Library/LaunchAgents/com.local.ollama.plist"
+fi
+
+launchctl kickstart "$service"
+''')
+
+    def primary_ready():
+        try:
+            result, _ = http(PRIMARY + "/api/tags", timeout=5)
+            return any(
+                m.get("name") == MODEL
+                for m in result.get("models", [])
+            )
+        except Exception:
+            return False
+
+    wait_for(primary_ready, 60, "Primary Ollama did not recover")
+
+    mode("ready")
+
+    try:
+        wait_for(
+            lambda: stats()["m1max"]["status"] == "UP",
+            60,
+            "HAProxy primary did not recover"
+        )
+    except Exception:
+        mode("maint")
+        raise
+
+    save(record, "released")
+    STATE.unlink()
+
+    log("Normal inference routing restored")
+    status()
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else "status"
+
+    with LOCK.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        if command == "status":
+            status()
+
+        elif command == "acquire":
+            owner = sys.argv[2] if len(sys.argv) > 2 else "manual"
+            acquire(owner)
+
+        elif command in ("release", "recover"):
+            release()
+
+        else:
+            raise RuntimeError(
+                "Usage: nexus-compute "
+                "status | acquire [owner] | release | recover"
+            )
+
+try:
+    main()
+except Exception as e:
+    log(f"FAILED: {e}")
+    if STATE.exists():
+        log("Lease retained for explicit recovery.")
+    sys.exit(1)
